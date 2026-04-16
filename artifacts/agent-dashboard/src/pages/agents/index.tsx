@@ -52,7 +52,7 @@ export default function AgentList() {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {[1, 2, 3, 4, 5, 6].map(i => <Skeleton key={i} className="h-48 w-full" />)}
         </div>
-      ) : agents?.length ? (
+      ) : Array.isArray(agents) && agents.length ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {agents.map((agent) => (
             <Card key={agent.id} className="flex flex-col hover:border-primary/50 transition-colors group">

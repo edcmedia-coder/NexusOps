@@ -347,6 +347,177 @@ Tone: ${tone} | Length: ${length} | Audience: ${audience}${keywords ? `\nKeyword
   }
 }
 
+async function digitalProductCreator(input: {
+  niche?: string;
+  audience?: string;
+  budget?: string;
+  format?: string;
+}): Promise<unknown> {
+  const niche = String(input.niche ?? "general");
+  const audience = String(input.audience ?? "online entrepreneurs and creators");
+  const budget = String(input.budget ?? "free");
+
+  // Phase 1: Research top-selling digital product opportunities
+  const researchRes = await openai.chat.completions.create({
+    model: "gpt-5-mini",
+    response_format: { type: "json_object" },
+    messages: [
+      {
+        role: "system",
+        content: `You are a top digital product researcher and e-commerce strategist. Identify the absolute best digital products to sell right now based on market demand, low competition, and high profit margins.
+Return JSON:
+{
+  "marketAnalysis": "2-paragraph market overview with specific trends and data",
+  "topProducts": [
+    { "name": "...", "type": "ebook|template|prompt-pack|course|toolkit|checklist", "demandScore": 1-10, "competitionScore": 1-10, "avgPrice": "$X", "targetAudience": "...", "whyItSells": "..." }
+  ],
+  "winner": { "name": "...", "type": "...", "price": "$X", "rationale": "why this is the best choice" }
+}`,
+      },
+      {
+        role: "user",
+        content: `Niche: ${niche}\nTarget audience: ${audience}\nFind the top 5 best digital products to sell, then pick the winner with the highest revenue potential.`,
+      },
+    ],
+  });
+
+  let research: any = {};
+  try { research = JSON.parse(researchRes.choices[0].message.content ?? "{}"); } catch { research = {}; }
+
+  const winner = research.winner ?? { name: "AI Productivity Prompt Pack", type: "prompt-pack", price: "$27" };
+
+  // Phase 2: Create the complete digital product content
+  const productRes = await openai.chat.completions.create({
+    model: "gpt-5-mini",
+    messages: [
+      {
+        role: "system",
+        content: `You are an expert digital product creator. Create a COMPLETE, PROFESSIONAL, READY-TO-SELL digital product. The output must be a full, polished product that a buyer would be happy to pay for.
+
+RESPONSE FORMAT:
+PRODUCT_TITLE: [exact title]
+PRODUCT_TYPE: [type]
+SUGGESTED_PRICE: [$X]
+TAGLINE: [one-line selling proposition]
+
+CONTENT:
+[Full, complete product content — minimum 1500 words. For prompt packs: include 30+ prompts with descriptions. For ebooks: include all chapters with full content. For templates: include complete ready-to-use templates. For toolkits: include all tools/checklists. Make it genuinely valuable and professional.]
+
+SALES_COPY:
+[3-paragraph compelling sales description for a sales page]
+
+BONUS_TIP:
+[One tip for selling this product successfully]`,
+      },
+      {
+        role: "user",
+        content: `Create a complete "${winner.name}" (${winner.type}) digital product for: ${audience}\nPrice point: ${winner.price}\nNiche: ${niche}\n\nWrite the ENTIRE product — do not summarize or use placeholders. Make it genuinely useful and sellable today.`,
+      },
+    ],
+    max_completion_tokens: 8192,
+  });
+
+  const rawContent = productRes.choices[0].message.content ?? "";
+
+  // Extract fields
+  const titleMatch = rawContent.match(/PRODUCT_TITLE:\s*(.+)/);
+  const typeMatch = rawContent.match(/PRODUCT_TYPE:\s*(.+)/);
+  const priceMatch = rawContent.match(/SUGGESTED_PRICE:\s*(.+)/);
+  const taglineMatch = rawContent.match(/TAGLINE:\s*(.+)/);
+  const contentMatch = rawContent.match(/CONTENT:\s*([\s\S]*?)(?=SALES_COPY:|BONUS_TIP:|$)/);
+  const salesCopyMatch = rawContent.match(/SALES_COPY:\s*([\s\S]*?)(?=BONUS_TIP:|$)/);
+  const bonusTipMatch = rawContent.match(/BONUS_TIP:\s*([\s\S]*?)$/);
+
+  const productTitle = titleMatch?.[1]?.trim() ?? winner.name;
+  const productType = typeMatch?.[1]?.trim() ?? winner.type;
+  const suggestedPrice = priceMatch?.[1]?.trim() ?? winner.price ?? "$27";
+  const tagline = taglineMatch?.[1]?.trim() ?? `The ultimate ${productType} for ${audience}`;
+  const productContent = contentMatch?.[1]?.trim() ?? rawContent;
+  const salesCopy = salesCopyMatch?.[1]?.trim() ?? "";
+  const bonusTip = bonusTipMatch?.[1]?.trim() ?? "";
+
+  // Phase 3: Generate a complete downloadable HTML document
+  const htmlDoc = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>${productTitle}</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: 'Georgia', serif; background: #0d1117; color: #e6edf3; line-height: 1.8; }
+  .cover { background: linear-gradient(135deg, #0d1117 0%, #1a2332 50%, #0d2137 100%); min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 60px 40px; border-bottom: 2px solid #00c8ff33; }
+  .cover-badge { font-size: 0.8rem; letter-spacing: 0.3em; color: #00c8ff; text-transform: uppercase; margin-bottom: 24px; }
+  .cover-title { font-size: clamp(2rem, 5vw, 3.5rem); font-weight: 900; color: #ffffff; margin-bottom: 16px; line-height: 1.2; }
+  .cover-title span { background: linear-gradient(90deg, #00c8ff, #0066ff); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+  .cover-tagline { font-size: 1.2rem; color: #8b949e; margin-bottom: 40px; max-width: 600px; }
+  .cover-price { display: inline-block; background: linear-gradient(135deg, #00c8ff22, #0066ff22); border: 1px solid #00c8ff44; padding: 12px 32px; border-radius: 50px; font-size: 1.4rem; font-weight: 700; color: #00c8ff; }
+  .content-wrap { max-width: 760px; margin: 0 auto; padding: 60px 40px; }
+  h1 { font-size: 2rem; color: #00c8ff; margin: 48px 0 20px; border-bottom: 1px solid #00c8ff22; padding-bottom: 12px; }
+  h2 { font-size: 1.5rem; color: #58a6ff; margin: 36px 0 16px; }
+  h3 { font-size: 1.1rem; color: #8b949e; margin: 24px 0 10px; }
+  p { margin-bottom: 16px; color: #c9d1d9; }
+  ul, ol { margin: 16px 0 16px 24px; color: #c9d1d9; }
+  li { margin-bottom: 10px; }
+  .highlight { background: #00c8ff11; border-left: 3px solid #00c8ff; padding: 16px 20px; border-radius: 0 8px 8px 0; margin: 24px 0; }
+  .sales-section { background: linear-gradient(135deg, #1a2332, #0d2137); border: 1px solid #00c8ff22; border-radius: 12px; padding: 40px; margin: 48px 0; }
+  .sales-section h2 { color: #00c8ff; border: none; margin-top: 0; }
+  .footer { text-align: center; padding: 40px; color: #30363d; font-size: 0.85rem; border-top: 1px solid #21262d; }
+  pre { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 16px; overflow-x: auto; color: #e6edf3; font-size: 0.9rem; margin: 16px 0; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div class="cover">
+  <div class="cover-badge">Digital Product · ${productType}</div>
+  <h1 class="cover-title">${productTitle}</h1>
+  <p class="cover-tagline">${tagline}</p>
+  <div class="cover-price">Value: ${suggestedPrice}</div>
+</div>
+<div class="content-wrap">
+${productContent
+  .split("\n")
+  .map(line => {
+    if (line.startsWith("# ")) return `<h1>${line.slice(2)}</h1>`;
+    if (line.startsWith("## ")) return `<h2>${line.slice(3)}</h2>`;
+    if (line.startsWith("### ")) return `<h3>${line.slice(4)}</h3>`;
+    if (line.startsWith("- ") || line.startsWith("* ")) return `<li>${line.slice(2)}</li>`;
+    if (line.startsWith("**") && line.endsWith("**")) return `<h3>${line.replace(/\*\*/g, "")}</h3>`;
+    if (line.trim() === "") return "<br>";
+    return `<p>${line}</p>`;
+  })
+  .join("\n")}
+${salesCopy ? `<div class="sales-section"><h2>About This Product</h2>${salesCopy.split("\n").map(l => l.trim() ? `<p>${l}</p>` : "").join("")}</div>` : ""}
+${bonusTip ? `<div class="highlight"><strong>Pro Selling Tip:</strong> ${bonusTip}</div>` : ""}
+</div>
+<div class="footer">
+  <p>Created with NexusOps Autonomous Agent Platform &bull; ${new Date().getFullYear()}</p>
+  <p style="margin-top:8px;">Suggested retail price: <strong style="color:#00c8ff">${suggestedPrice}</strong></p>
+</div>
+</body>
+</html>`;
+
+  // Encode as base64 data URI for download
+  const base64Content = Buffer.from(htmlDoc, "utf-8").toString("base64");
+  const downloadUrl = `data:text/html;base64,${base64Content}`;
+  const filename = `${productTitle.replace(/[^a-zA-Z0-9\s]/g, "").trim().replace(/\s+/g, "-").toLowerCase()}.html`;
+
+  return {
+    productTitle,
+    productType,
+    suggestedPrice,
+    tagline,
+    marketAnalysis: research.marketAnalysis ?? "",
+    topProducts: research.topProducts ?? [],
+    winner: research.winner ?? winner,
+    salesCopy,
+    bonusTip,
+    downloadUrl,
+    filename,
+    instructions: `To download your digital product:\n1. Copy the "downloadUrl" value\n2. Paste it into your browser address bar\n3. Save the page (Ctrl+S / Cmd+S) as "${filename}"\n4. Your product is ready to sell for ${suggestedPrice}!`,
+    contentPreview: productContent.slice(0, 600) + "...",
+  };
+}
+
 const toolRegistry: Record<string, (input: Record<string, unknown>) => Promise<unknown>> = {
   web_search: webSearch as (input: Record<string, unknown>) => Promise<unknown>,
   analyze_data: analyzeData as (input: Record<string, unknown>) => Promise<unknown>,
@@ -355,6 +526,7 @@ const toolRegistry: Record<string, (input: Record<string, unknown>) => Promise<u
   build_app: buildApp as (input: Record<string, unknown>) => Promise<unknown>,
   fix_code: fixCode as (input: Record<string, unknown>) => Promise<unknown>,
   write_content: writeContent as (input: Record<string, unknown>) => Promise<unknown>,
+  digital_product_creator: digitalProductCreator as (input: Record<string, unknown>) => Promise<unknown>,
 };
 
 export async function runTool(name: string, input: Record<string, unknown>): Promise<unknown> {
@@ -377,4 +549,5 @@ export const availableTools = [
   { name: "build_app", description: "Build complete, working applications including full single-file HTML apps", category: "Development" },
   { name: "fix_code", description: "Auto-detect and fix all bugs, errors, and issues in any code", category: "Development" },
   { name: "write_content", description: "Write complete articles, blog posts, and marketing content", category: "Content" },
+  { name: "digital_product_creator", description: "Research top-selling digital products, create a complete ready-to-sell digital product (ebook, prompt pack, template, toolkit), and generate a download link", category: "Commerce" },
 ];
