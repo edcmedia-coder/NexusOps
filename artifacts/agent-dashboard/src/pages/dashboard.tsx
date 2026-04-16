@@ -86,7 +86,7 @@ export default function Dashboard() {
               <div className="p-4 space-y-4">
                 {[1, 2, 3].map(i => <Skeleton key={i} className="h-12 w-full" />)}
               </div>
-            ) : activity?.length ? (
+            ) : Array.isArray(activity) && activity.length ? (
               activity.map((item) => (
                 <div key={item.executionId} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-secondary/50 transition-colors">
                   <div className="flex items-start gap-4">
