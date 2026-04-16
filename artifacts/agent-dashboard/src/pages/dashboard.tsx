@@ -72,7 +72,7 @@ export default function Dashboard() {
               <Clock className="w-4 h-4 text-muted-foreground" />
             </CardHeader>
             <CardContent>
-              <div className="text-3xl font-bold font-mono">{stats.averageIterations.toFixed(1)}</div>
+              <div className="text-3xl font-bold font-mono">{(stats.averageIterations ?? 0).toFixed(1)}</div>
             </CardContent>
           </Card>
         </div>
