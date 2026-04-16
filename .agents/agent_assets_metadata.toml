@@ -1,0 +1,8 @@
+uploads = []
+outputs = []
+
+[[generated]]
+id = "2UZ5GMxps4QsJTXlhmlCB"
+uri = "file://artifacts/agent-dashboard/public/logo.png"
+type = "image"
+title = "nexusops cinematic logo"

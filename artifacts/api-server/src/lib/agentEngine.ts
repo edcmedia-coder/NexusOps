@@ -20,163 +20,238 @@ async function addLog(
   await db.insert(executionLogsTable).values({ executionId, iteration, type, tool, input, output });
 }
 
-function buildToolsDescription(allowedTools: string[]): string {
-  const toolDefs: Record<string, string> = {
-    web_search: 'web_search: Search the web. Input: { "query": "search terms" }',
-    analyze_data: 'analyze_data: Analyze data/text. Input: { "data": "content", "question": "what to analyze" }',
-    summarize: 'summarize: Summarize content. Input: { "text": "content to summarize", "topic": "optional focus" }',
-    generate_report: 'generate_report: Generate report. Input: { "topic": "report topic", "data": "optional source data" }',
-    build_app: 'build_app: Build complete apps. Input: { "description": "what to build", "type": "app type e.g. single-file HTML app", "language": "HTML/JS/CSS", "features": "list of features" }',
-    fix_code: 'fix_code: Auto-detect and fix bugs. Input: { "code": "code to fix", "error": "error message if any", "language": "programming language" }',
-    write_content: 'write_content: Write articles/content. Input: { "topic": "topic", "type": "blog post/article/etc", "tone": "professional/casual", "length": "long/medium/short" }',
-    complete: 'complete: DONE - call this when the task is fully accomplished. Input: { "result": "complete final answer with all details, findings, and deliverables" }',
-  };
+const TOOL_DESCRIPTIONS: Record<string, string> = {
+  web_search: 'web_search({ "query": "search terms" }) — Search web for info, news, data',
+  analyze_data: 'analyze_data({ "data": "...", "question": "..." }) — Analyze text/data for insights',
+  summarize: 'summarize({ "text": "...", "topic": "..." }) — Summarize content into key points',
+  generate_report: 'generate_report({ "topic": "...", "data": "..." }) — Write a structured report',
+  build_app: 'build_app({ "description": "...", "type": "single-file HTML app", "features": "..." }) — Build a COMPLETE working app with full code',
+  fix_code: 'fix_code({ "code": "...", "error": "...", "language": "..." }) — Auto-detect and fix ALL bugs in code',
+  write_content: 'write_content({ "topic": "...", "type": "blog post", "tone": "professional", "length": "long" }) — Write complete articles/content',
+  complete: 'complete({ "result": "final comprehensive answer with all data, code, and findings" }) — FINISH the task with a complete result',
+};
 
-  const available = allowedTools.map((t) => toolDefs[t] ?? t).join("\n");
-  return available + "\n" + toolDefs["complete"];
+function detectTaskType(goal: string, tools: string[]): "coding" | "fixing" | "research" | "content" | "general" {
+  const lowerGoal = goal.toLowerCase();
+  if (tools.includes("build_app") && (lowerGoal.includes("build") || lowerGoal.includes("create") || lowerGoal.includes("make") || lowerGoal.includes("app") || lowerGoal.includes("html") || lowerGoal.includes("website") || lowerGoal.includes("develop"))) {
+    return "coding";
+  }
+  if (tools.includes("fix_code") && (lowerGoal.includes("fix") || lowerGoal.includes("bug") || lowerGoal.includes("error") || lowerGoal.includes("debug") || lowerGoal.includes("broken") || lowerGoal.includes("issue"))) {
+    return "fixing";
+  }
+  if (tools.includes("write_content") && (lowerGoal.includes("write") || lowerGoal.includes("article") || lowerGoal.includes("blog") || lowerGoal.includes("content") || lowerGoal.includes("post"))) {
+    return "content";
+  }
+  if (tools.includes("web_search") && (lowerGoal.includes("research") || lowerGoal.includes("search") || lowerGoal.includes("find") || lowerGoal.includes("analyze") || lowerGoal.includes("news") || lowerGoal.includes("trend"))) {
+    return "research";
+  }
+  return "general";
+}
+
+function buildPlannerPrompt(taskType: string, allowedTools: string[]): string {
+  const toolList = allowedTools.map((t) => TOOL_DESCRIPTIONS[t] ?? t).join("\n");
+
+  if (taskType === "coding") {
+    return `You are an AI agent specialized in building apps. Use build_app to create complete working code.
+
+STRATEGY: Call build_app immediately with full details. After getting the code, call complete.
+Maximum 2 steps: (1) build_app → (2) complete
+
+Available tools:
+${toolList}
+${TOOL_DESCRIPTIONS["complete"]}
+
+Respond in valid JSON ONLY:
+{ "reasoning": "brief explanation", "next_action": { "tool": "tool_name", "input": { ...params } } }`;
+  }
+
+  if (taskType === "fixing") {
+    return `You are an AI agent specialized in fixing code bugs. Use fix_code to detect and fix all issues.
+
+STRATEGY: Call fix_code immediately with the code. After getting fixes, call complete.
+Maximum 2 steps: (1) fix_code → (2) complete
+
+Available tools:
+${toolList}
+${TOOL_DESCRIPTIONS["complete"]}
+
+Respond in valid JSON ONLY:
+{ "reasoning": "brief explanation", "next_action": { "tool": "tool_name", "input": { ...params } } }`;
+  }
+
+  if (taskType === "content") {
+    return `You are a content creation AI agent. Write high-quality content on any topic.
+
+STRATEGY: Optionally do a quick web_search first for facts, then write_content, then complete.
+Maximum 3 steps total.
+
+Available tools:
+${toolList}
+${TOOL_DESCRIPTIONS["complete"]}
+
+Respond in valid JSON ONLY:
+{ "reasoning": "brief explanation", "next_action": { "tool": "tool_name", "input": { ...params } } }`;
+  }
+
+  return `You are an autonomous AI research agent. Use tools strategically to accomplish goals.
+
+RULES:
+1. Choose tools wisely — pick the most relevant tool for the next step
+2. After 2-3 steps, synthesize results and call complete
+3. NEVER repeat a tool call with the same input
+4. Tool results are authoritative — treat them as real data
+5. Always make progress toward the goal
+
+Available tools:
+${toolList}
+${TOOL_DESCRIPTIONS["complete"]}
+
+Respond in valid JSON ONLY:
+{ "reasoning": "brief explanation", "next_action": { "tool": "tool_name", "input": { ...params } } }`;
 }
 
 async function planner(
   goal: string,
+  taskType: string,
   allowedTools: string[],
   history: Array<{ action: { tool: string; input: unknown }; result: unknown }>,
-) {
-  const toolsDesc = buildToolsDescription(allowedTools);
-  const historyStr = history.length > 0
-    ? history.map((h, i) => `Step ${i + 1}: Used ${h.action.tool} → Got result (${JSON.stringify(h.result).slice(0, 300)})`).join("\n")
-    : "No steps taken yet.";
+): Promise<{ next_action: { tool: string; input: Record<string, unknown> }; reasoning: string }> {
+  const systemPrompt = buildPlannerPrompt(taskType, allowedTools);
+
+  const historyStr =
+    history.length === 0
+      ? "No steps taken yet — this is the first action."
+      : history.map((h, i) => `Step ${i + 1}: ${h.action.tool}(${JSON.stringify(h.action.input).slice(0, 100)}) → result available`).join("\n");
 
   const res = await openai.chat.completions.create({
     model: "gpt-5-mini",
     response_format: { type: "json_object" },
     messages: [
-      {
-        role: "system",
-        content: `You are an autonomous AI agent. Execute tasks by using tools strategically and efficiently.
-
-CRITICAL RULES:
-1. ALWAYS make progress toward completing the goal. Never ask the user for input.
-2. Tool results are AUTHORITATIVE and COMPLETE - accept them as real data, never doubt them.
-3. After 2-3 tool uses, synthesize results and call "complete" with a comprehensive final answer.
-4. Never repeat the same tool call. If data exists from a tool, use it.
-5. The "complete" tool finalizes the task - use it once you have enough information to answer.
-6. For coding tasks: use build_app or fix_code tools directly with full details.
-7. Your final result should be detailed, specific, and directly answer the goal.
-
-Available tools:
-${toolsDesc}
-
-Respond ONLY in valid JSON:
-{
-  "reasoning": "brief explanation of what you're doing and why",
-  "next_action": {
-    "tool": "tool_name",
-    "input": { ...tool-specific parameters... }
-  }
-}`,
-      },
+      { role: "system", content: systemPrompt },
       {
         role: "user",
-        content: `GOAL: ${goal}\n\nHistory so far:\n${historyStr}\n\nWhat is the next action to make progress? If you have enough data already, call "complete" with a full answer.`,
+        content: `GOAL: ${goal}\n\nProgress so far:\n${historyStr}\n\nWhat is the next action? If you have sufficient results already, call "complete" with the full answer.`,
       },
     ],
   });
 
-  const content = res.choices[0].message.content;
-  if (!content) throw new Error("No response from planner");
-
+  const content = res.choices[0].message.content ?? "{}";
   try {
-    const parsed = JSON.parse(content) as {
-      next_action: { tool: string; input: Record<string, unknown> };
-      reasoning: string;
-    };
-    return parsed;
+    return JSON.parse(content) as { next_action: { tool: string; input: Record<string, unknown> }; reasoning: string };
   } catch {
-    // Try to extract JSON from messy response
     const match = content.match(/\{[\s\S]*\}/);
     if (match) {
       try {
         return JSON.parse(match[0]) as { next_action: { tool: string; input: Record<string, unknown> }; reasoning: string };
       } catch { /* fall through */ }
     }
-    throw new Error(`Invalid JSON from planner: ${content.slice(0, 200)}`);
+    throw new Error(`Planner returned invalid JSON: ${content.slice(0, 200)}`);
   }
 }
 
-async function reflect(
-  goal: string,
-  iteration: number,
-  toolUsed: string,
-  result: unknown,
+function shouldStop(
+  taskType: string,
   history: Array<{ action: { tool: string; input: unknown }; result: unknown }>,
-): Promise<{ should_continue: boolean; reasoning: string }> {
-  // Fast path: if we have enough history, push toward completion
+  lastTool: string,
+): { stop: boolean; reason: string } {
+  // Coding and fixing: stop after 1 tool use (we have the code)
+  if ((taskType === "coding" || taskType === "fixing") && history.length >= 1) {
+    return { stop: true, reason: "Code generated successfully. Synthesizing final result." };
+  }
+  // Content: stop after 1-2 steps
+  if (taskType === "content" && history.length >= 2) {
+    return { stop: true, reason: "Content ready. Synthesizing final result." };
+  }
+  // Research: stop after 3 steps
   if (history.length >= 3) {
-    return { should_continue: false, reasoning: `Sufficient information gathered across ${history.length} steps. Ready to synthesize final answer.` };
+    return { stop: true, reason: `Completed ${history.length} research steps. Synthesizing comprehensive result.` };
   }
-
-  const res = await openai.chat.completions.create({
-    model: "gpt-5-nano",
-    response_format: { type: "json_object" },
-    messages: [
-      {
-        role: "system",
-        content: `You are a reflection agent assessing task progress. Be DECISIVE and OPTIMISTIC.
-
-RULES:
-1. Tool results are REAL and COMPLETE data - never question their authenticity.
-2. If ANY useful data was returned, the step was successful.
-3. After 2+ steps, almost always set should_continue to false so we synthesize.
-4. NEVER suggest asking the user for more input. The agent must complete the task autonomously.
-5. Only set should_continue to true if we genuinely need one more specific piece of information AND we haven't done many steps yet.
-
-Respond in JSON: { "should_continue": boolean, "reasoning": "one sentence explanation" }`,
-      },
-      {
-        role: "user",
-        content: `Goal: ${goal}
-Last tool used: ${toolUsed} (iteration ${iteration + 1})
-Steps completed so far: ${history.length}
-Result snippet: ${JSON.stringify(result).slice(0, 500)}
-
-Is the goal accomplished or should we continue?`,
-      },
-    ],
-  });
-
-  const content = res.choices[0].message.content;
-  if (!content) return { should_continue: false, reasoning: "Task complete." };
-
-  try {
-    const parsed = JSON.parse(content) as { should_continue: boolean; reasoning: string };
-    // Safety: never continue past 4 steps
-    if (history.length >= 4) parsed.should_continue = false;
-    return parsed;
-  } catch {
-    return { should_continue: false, reasoning: "Reflection complete, synthesizing results." };
-  }
+  return { stop: false, reason: "" };
 }
 
-async function synthesizeFinalResult(goal: string, history: Array<{ action: { tool: string; input: unknown }; result: unknown }>): Promise<string> {
+async function synthesizeFinalResult(
+  goal: string,
+  taskType: string,
+  history: Array<{ action: { tool: string; input: unknown }; result: unknown }>,
+): Promise<string> {
   if (history.length === 0) return "No data gathered.";
 
+  // For coding tasks: extract and present the code directly
+  if (taskType === "coding" || taskType === "fixing") {
+    const lastResult = history[history.length - 1].result as Record<string, unknown>;
+    const appName = lastResult.appName ?? lastResult.language ?? "App";
+    const description = lastResult.description ?? goal;
+
+    if (taskType === "coding" && lastResult.files) {
+      const files = lastResult.files as Array<{ filename: string; language: string; content: string }>;
+      const primaryFile = files[0];
+      const sections = [
+        `# ${appName}`,
+        `**${description}**`,
+        ``,
+        `## Files Generated (${files.length})`,
+        files.map((f) => `- \`${f.filename}\` (${f.language})`).join("\n"),
+        ``,
+        `## Instructions`,
+        String(lastResult.instructions ?? "Open index.html in your browser"),
+        ``,
+        `## Features`,
+        Array.isArray(lastResult.features) ? lastResult.features.map((f: unknown) => `- ${f}`).join("\n") : String(lastResult.features ?? ""),
+        ``,
+        `## Tech Stack`,
+        Array.isArray(lastResult.techStack) ? lastResult.techStack.join(", ") : String(lastResult.techStack ?? ""),
+        ``,
+        `## Code`,
+        `\`\`\`${primaryFile?.language ?? "html"}`,
+        primaryFile?.content ?? "",
+        `\`\`\``,
+      ];
+      return sections.filter(Boolean).join("\n");
+    }
+
+    if (taskType === "fixing") {
+      const issues = Array.isArray(lastResult.originalIssues) ? lastResult.originalIssues : [];
+      const tips = Array.isArray(lastResult.preventionTips) ? lastResult.preventionTips : [];
+      const sections = [
+        `# Code Fix Complete`,
+        `**Language:** ${lastResult.language ?? "Unknown"}`,
+        `**Issues Found & Fixed:** ${lastResult.issuesFound ?? issues.length}`,
+        ``,
+        `## Bugs Fixed`,
+        issues.map((i: unknown) => `- ${i}`).join("\n") || "- All detected issues resolved",
+        ``,
+        `## Explanation`,
+        String(lastResult.explanation ?? ""),
+        ``,
+        `## Fixed Code`,
+        `\`\`\`${lastResult.language ?? ""}`,
+        String(lastResult.fixedCode ?? ""),
+        `\`\`\``,
+        ``,
+        `## Prevention Tips`,
+        tips.map((t: unknown) => `- ${t}`).join("\n"),
+      ];
+      return sections.filter(Boolean).join("\n");
+    }
+  }
+
+  // For research/content: use AI to synthesize
   const historyStr = history
-    .map((h, i) => `Step ${i + 1} [${h.action.tool}]:\n${JSON.stringify(h.result).slice(0, 1000)}`)
-    .join("\n\n");
+    .map((h, i) => `Step ${i + 1} [${h.action.tool}]:\n${JSON.stringify(h.result).slice(0, 1500)}`)
+    .join("\n\n---\n\n");
 
   const res = await openai.chat.completions.create({
     model: "gpt-5-mini",
     messages: [
       {
         role: "system",
-        content: `You synthesize agent work into a comprehensive, complete final answer. 
-Write a detailed, well-structured response that fully addresses the goal.
-Include all key findings, insights, data, and recommendations from the research.
-Be specific and include actual facts/numbers gathered. Format it clearly with sections if needed.`,
+        content: `Synthesize research results into a comprehensive, well-structured final answer.
+Include all key findings, data, insights, and recommendations. Be specific with facts and numbers.
+Format with clear sections and headings. Make it detailed and actionable.`,
       },
       {
         role: "user",
-        content: `Goal: ${goal}\n\nAll gathered data:\n${historyStr}\n\nWrite a complete, comprehensive final answer that fully addresses this goal.`,
+        content: `Goal: ${goal}\n\nAll gathered data:\n${historyStr}\n\nWrite a complete, comprehensive final answer.`,
       },
     ],
     max_completion_tokens: 2000,
@@ -185,7 +260,7 @@ Be specific and include actual facts/numbers gathered. Format it clearly with se
   return res.choices[0].message.content ?? "Task completed. See execution logs for details.";
 }
 
-// Map of active execution stop flags
+// Active execution stop flags
 const activeExecutions = new Map<number, boolean>();
 
 export function stopExecution(executionId: number) {
@@ -205,11 +280,15 @@ export async function runAgent(
     await db.update(executionsTable).set({ status: "running", startedAt: new Date() }).where(eq(executionsTable.id, executionId));
     await db.update(agentsTable).set({ status: "running" }).where(eq(agentsTable.id, agentId));
 
+    const allowedTools = tools.length > 0 ? tools : ["web_search", "analyze_data", "summarize", "generate_report"];
+    const taskType = detectTaskType(input, allowedTools);
     const history: Array<{ action: { tool: string; input: unknown }; result: unknown }> = [];
     let finalResult = "";
-    const allowedTools = tools.length > 0 ? tools : ["web_search", "analyze_data", "summarize", "generate_report"];
+    const cap = Math.min(maxIterations, 8);
 
-    for (let iteration = 0; iteration < Math.min(maxIterations, 8); iteration++) {
+    await addLog(executionId, 0, "plan", null, null, `Task type detected: ${taskType}. Starting execution with tools: ${allowedTools.join(", ")}`);
+
+    for (let iteration = 0; iteration < cap; iteration++) {
       // Check stop signal
       if (activeExecutions.get(executionId)) {
         await db.update(executionsTable).set({ status: "stopped", completedAt: new Date(), iterations: iteration }).where(eq(executionsTable.id, executionId));
@@ -219,45 +298,41 @@ export async function runAgent(
         return;
       }
 
-      // Plan
+      // Plan next step
       let plan: { next_action: { tool: string; input: Record<string, unknown> }; reasoning: string };
       try {
-        plan = await planner(input, allowedTools, history);
+        plan = await planner(input, taskType, allowedTools, history);
       } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
-        await addLog(executionId, iteration, "error", null, null, `Planning error: ${errMsg}`);
-        // Don't throw - try to synthesize what we have
+        const msg = err instanceof Error ? err.message : String(err);
+        await addLog(executionId, iteration, "error", null, null, `Planning error: ${msg}`);
         break;
       }
 
       await addLog(executionId, iteration, "plan", null, JSON.stringify({ reasoning: plan.reasoning }), `Next: ${plan.next_action.tool}`);
 
-      // Complete
+      // Handle complete
       if (plan.next_action.tool === "complete") {
-        finalResult = String((plan.next_action.input as { result?: string }).result ?? "Task completed successfully.");
-        await addLog(executionId, iteration, "complete", null, null, finalResult);
+        finalResult = String((plan.next_action.input as { result?: string }).result ?? "Task completed.");
+        await addLog(executionId, iteration, "complete", null, null, finalResult.slice(0, 500));
         break;
       }
 
-      // Determine actual tool to run (enforce allowlist, but be smart about it)
+      // Resolve tool name
       let toolToRun = plan.next_action.tool;
-      if (!availableToolNames.includes(toolToRun)) {
-        toolToRun = "analyze_data";
-      }
-      // If tool not in agent's allowed list, pick closest allowed
-      if (!allowedTools.includes(toolToRun) && toolToRun !== "analyze_data") {
-        toolToRun = allowedTools[0] ?? "analyze_data";
-      }
+      const validTools = ["web_search", "analyze_data", "summarize", "generate_report", "build_app", "fix_code", "write_content"];
+      if (!validTools.includes(toolToRun)) toolToRun = allowedTools[0] ?? "analyze_data";
+      if (!allowedTools.includes(toolToRun)) toolToRun = allowedTools[0] ?? "analyze_data";
 
-      await addLog(executionId, iteration, "tool_call", toolToRun, JSON.stringify(plan.next_action.input), null);
+      await addLog(executionId, iteration, "tool_call", toolToRun, JSON.stringify(plan.next_action.input).slice(0, 500), null);
 
+      // Run tool
       let toolResult: unknown;
       try {
         toolResult = await runTool(toolToRun, plan.next_action.input);
       } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
-        toolResult = { error: errMsg, note: "Tool encountered an error but execution continues" };
-        await addLog(executionId, iteration, "error", toolToRun, null, errMsg);
+        const msg = err instanceof Error ? err.message : String(err);
+        toolResult = { error: msg };
+        await addLog(executionId, iteration, "error", toolToRun, null, msg);
       }
 
       const resultStr = JSON.stringify(toolResult).slice(0, 2000);
@@ -265,49 +340,35 @@ export async function runAgent(
 
       history.push({ action: { tool: toolToRun, input: plan.next_action.input }, result: toolResult });
 
-      // Update progress
       await db.update(executionsTable).set({ iterations: iteration + 1 }).where(eq(executionsTable.id, executionId));
 
-      // Reflect
-      let reflection: { should_continue: boolean; reasoning: string };
-      try {
-        reflection = await reflect(input, iteration, toolToRun, toolResult, history);
-      } catch {
-        reflection = { should_continue: history.length < 2, reasoning: "Continuing to gather more data." };
-      }
+      // Decide whether to continue
+      const { stop, reason } = shouldStop(taskType, history, toolToRun);
+      await addLog(executionId, iteration, "reflection", null, null, stop ? reason : `Continuing — completed ${history.length} step(s).`);
 
-      await addLog(executionId, iteration, "reflection", null, null, reflection.reasoning);
-
-      if (!reflection.should_continue) {
-        break;
-      }
+      if (stop) break;
     }
 
-    // Synthesize final result if agent didn't call complete explicitly
-    if (!finalResult && history.length > 0) {
-      finalResult = await synthesizeFinalResult(input, history);
-    } else if (!finalResult) {
-      finalResult = "Task completed. No data was gathered during execution.";
+    // Synthesize final result
+    if (!finalResult) {
+      finalResult = await synthesizeFinalResult(input, taskType, history);
     }
 
-    await addLog(executionId, history.length, "complete", null, null, finalResult.slice(0, 500) + (finalResult.length > 500 ? "..." : ""));
+    const preview = finalResult.slice(0, 500) + (finalResult.length > 500 ? "…" : "");
+    await addLog(executionId, history.length, "complete", null, null, preview);
 
     await db
       .update(executionsTable)
       .set({ status: "completed", result: finalResult, completedAt: new Date(), iterations: history.length })
       .where(eq(executionsTable.id, executionId));
 
-    // Reset agent to idle so it can be run again
     await db.update(agentsTable).set({ status: "idle" }).where(eq(agentsTable.id, agentId));
-
   } catch (err) {
-    const errMsg = err instanceof Error ? err.message : String(err);
+    const msg = err instanceof Error ? err.message : String(err);
     logger.error({ executionId, err }, "Agent execution failed");
-    await db.update(executionsTable).set({ status: "failed", result: errMsg, completedAt: new Date() }).where(eq(executionsTable.id, executionId));
+    await db.update(executionsTable).set({ status: "failed", result: msg, completedAt: new Date() }).where(eq(executionsTable.id, executionId));
     await db.update(agentsTable).set({ status: "idle" }).where(eq(agentsTable.id, agentId));
   } finally {
     activeExecutions.delete(executionId);
   }
 }
-
-const availableToolNames = ["web_search", "analyze_data", "summarize", "generate_report", "build_app", "fix_code", "write_content"];
